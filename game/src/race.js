@@ -3,7 +3,7 @@
 // cars, the player starting last and fighting forward.
 
 import { clamp } from './util.js';
-import { pointAt, nearestOnTrack, cornerSpeedAt, TRACK_LENGTH } from './track.js';
+import { pointAt, nearestOnTrack, cornerSpeedAhead, TRACK_LENGTH, SAMPLES, START_LINE_U } from './track.js';
 import { makeCar, stepCar, collideCars, steerToward, CAR_LENGTH } from './car.js';
 import { makeRivals, stepRival, RIVALS } from './ai.js';
 
@@ -13,13 +13,14 @@ export const PLAYER_COLOR = '#ffd43b';
 export const PLAYER_NAME = 'YOU';
 export const PLAYER_NUMBER = 17;
 
-const START_U = 0;
+const START_U = START_LINE_U;
 
-/** Grid slot `i` (0 = pole, 5 = last): two columns, staggered rows. */
+/** Grid slot `i` (0 = pole, 5 = last): two columns, staggered rows. Rows sit
+ * a car length apart so the field does not start piled on top of itself. */
 export function gridSpot(i) {
   const row = Math.floor(i / 2);
   const col = i % 2;
-  const u = (START_U - 0.008 - row * 0.007 + 1) % 1;
+  const u = (START_U - 0.008 - row * 0.012 + 1) % 1;
   const lateral = col === 0 ? -26 : 26;
   const p = pointAt(u, lateral);
   return { x: p.x, y: p.y, angle: p.angle, u };
@@ -36,14 +37,20 @@ export function makeRace(seed = 20261202) {
     number: PLAYER_NUMBER,
   });
   player.isPlayer = true;
+  player.targetU = playerSpot.u; // the autopilot's notion of "where on the track"
   const spots = [0, 1, 2, 3, 4].map((i) => gridSpot(i));
   const rivals = makeRivals(spots);
   const cars = [player, ...rivals];
 
   for (const car of cars) {
     const near = nearestOnTrack(car.x, car.y);
-    car.lastU = near.u;
-    car.totalProgress = near.u - 1; // just behind the line: lap 1 starts at 0
+    // Progress is tracked from the car's own motion (see crossLapLine), not
+    // from the nearest sample: the road doubles back at the start line, where
+    // the nearest sample flips sides and would fake lap crossings. Progress
+    // is measured from the start line, so the grid sits just below zero.
+    car.totalProgress = (((near.u - START_U) % 1) + 1) % 1 - 1;
+    car.px = car.x;
+    car.py = car.y;
     car.lapStart = 0;
   }
 
@@ -74,14 +81,21 @@ export function countdownLights(race) {
 }
 
 function crossLapLine(car, race) {
-  const near = nearestOnTrack(car.x, car.y);
-  let du = near.u - car.lastU;
-  if (du > 0.5) du -= 1;
-  if (du < -0.5) du += 1;
-  car.lastU = near.u;
+  // Advance progress by projecting this step's displacement onto the track
+  // tangent at the car's tracked position. The nearest sample is ambiguous
+  // where the road doubles back (the start line: u=0.99 and u=0.01 samples
+  // sit side by side), and trusting it fakes lap crossings and phantom best
+  // laps; motion projection is continuous and cannot jump.
+  const u = (((START_U + car.totalProgress) % 1) + 1) % 1;
+  const idx = Math.round(u * SAMPLES.length) % SAMPLES.length;
+  const s = SAMPLES[idx];
+  const dx = car.x - car.px;
+  const dy = car.y - car.py;
+  car.px = car.x;
+  car.py = car.y;
   const before = car.totalProgress;
-  car.totalProgress += du;
-  car.progress = near.u;
+  car.totalProgress += (dx * Math.cos(s.angle) + dy * Math.sin(s.angle)) / TRACK_LENGTH;
+  car.progress = ((car.totalProgress % 1) + 1) % 1;
   car.lap = clamp(Math.floor(car.totalProgress) + 1, 1, TOTAL_LAPS);
 
   // Each whole unit of progress is a lap line crossed. Crossing 0 only starts
@@ -105,11 +119,9 @@ function crossLapLine(car, race) {
     if (!car.finished) {
       car.finished = true;
       car.finishTime = race.raceTime;
-      if (car.isPlayer) {
-        race.message = 'FINISH!';
-        race.messageTimer = 2.5;
-        race.finishFlash = 1;
-      }
+      // No centre message here: the results board is the finish announcement,
+      // and a FINISH! banner would print straight over its title.
+      if (car.isPlayer) race.finishFlash = 1;
     }
     return;
   }
@@ -201,10 +213,12 @@ function stepParticles(race, dt) {
 
 /** A line-following autopilot for the player car (screenshot scenes only). */
 export function autopilotInput(car, pace = 0.96) {
-  const ahead = pointAt(car.targetU + 90 / TRACK_LENGTH, 0);
+  const lookU = car.offTrack
+    ? car.nearestU + 40 / TRACK_LENGTH
+    : car.targetU + 70 / TRACK_LENGTH;
+  const ahead = pointAt(lookU, 0);
   const turn = steerToward(car, ahead.x, ahead.y);
-  const near = nearestOnTrack(car.x, car.y);
-  const want = Math.min(470 * pace, cornerSpeedAt(near.index) * pace);
+  const want = Math.min(470 * pace, cornerSpeedAhead(car.targetU, 180) * pace);
   return {
     up: car.speed < want,
     down: car.speed > want + 25,
@@ -263,8 +277,19 @@ export function stepRace(race, input, dt) {
   const ranked = rankCars(race.cars);
   ranked.forEach((car, i) => { car.racePosition = i + 1; });
 
-  // Keep the autopilot's track position honest.
-  race.player.targetU = nearestOnTrack(race.player.x, race.player.y).u;
+  // The autopilot's target advances with the car's speed, but never more
+  // than ~120 px ahead of the car's tracked road position: a target that
+  // races ahead around a corner makes the car cut the infield, and its
+  // braking lookahead then reads the road past the corner, so it never
+  // brakes for the corner it is actually approaching.
+  const roadU = (((START_U + race.player.totalProgress) % 1) + 1) % 1;
+  let advanced = (race.player.targetU + (race.player.speed * dt) / TRACK_LENGTH) % 1;
+  let gap = advanced - roadU;
+  if (gap > 0.5) gap -= 1;
+  if (gap < -0.5) gap += 1;
+  if (gap > 120 / TRACK_LENGTH) advanced = (roadU + 120 / TRACK_LENGTH) % 1;
+  if (gap < 0) advanced = roadU;
+  race.player.targetU = advanced;
 
   stepParticles(race, dt);
 

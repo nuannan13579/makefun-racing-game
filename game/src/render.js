@@ -3,7 +3,7 @@
 // follows the player; the HUD stays pinned to the screen.
 
 import { clamp, lerp, formatLapTime, ordinal } from './util.js';
-import { SAMPLES, SCENERY, TRACK_WIDTH, WORLD_WIDTH, WORLD_HEIGHT, pointAt } from './track.js';
+import { SAMPLES, SCENERY, TRACK_WIDTH, WORLD_WIDTH, WORLD_HEIGHT, START_LINE_INDEX } from './track.js';
 import { TOTAL_LAPS, countdownLights } from './race.js';
 import { CAR_LENGTH, CAR_WIDTH } from './car.js';
 import { makeRng } from './util.js';
@@ -133,8 +133,8 @@ function drawTrack(ctx) {
   trackPath(ctx);
   ctx.stroke();
   ctx.setLineDash([]);
-  // Start/finish: a chequered band across the road at sample 0.
-  const s0 = SAMPLES[0];
+  // Start/finish: a chequered band across the road at the start line sample.
+  const s0 = SAMPLES[START_LINE_INDEX];
   const nx = Math.cos(s0.angle + Math.PI / 2);
   const ny = Math.sin(s0.angle + Math.PI / 2);
   const tx = Math.cos(s0.angle);

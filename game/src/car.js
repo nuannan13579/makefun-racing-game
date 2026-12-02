@@ -53,6 +53,9 @@ export function makeCar({ x, y, angle, color, name, number }) {
 export function stepCar(car, input, dt) {
   const near = nearestOnTrack(car.x, car.y);
   car.offTrack = Math.abs(near.lateral) > TRACK_WIDTH / 2;
+  // Kept on the car so the driver can steer back to the road instead of
+  // across the infield when it runs wide.
+  car.nearestU = near.u;
   const edge = Math.abs(near.lateral);
   car.onKerb = !car.offTrack && edge > TRACK_WIDTH / 2 - 14;
 

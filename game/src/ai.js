@@ -5,7 +5,7 @@
 // distinct car colour, number and temperament.
 
 import { clamp } from './util.js';
-import { pointAt, cornerSpeedAt, SAMPLES, TRACK_LENGTH } from './track.js';
+import { pointAt, cornerSpeedAhead, SAMPLES, TRACK_LENGTH } from './track.js';
 import { makeCar, stepCar, steerToward } from './car.js';
 
 export const RIVALS = [
@@ -16,7 +16,7 @@ export const RIVALS = [
   { name: 'BRICK', color: '#e8590c', number: 44, pace: 0.905, line: 6, aggression: 0.8 },
 ];
 
-const LOOKAHEAD_METRES = 95;
+const LOOKAHEAD_METRES = 70;
 const PLAYER_TOP = 470;
 
 /** Build the rival cars, lined up on the grid behind the player. */
@@ -49,13 +49,18 @@ export function stepRival(car, dt, playerProgress) {
   const band = clamp(gap / 2600, -1, 1) * 0.06;
   const pace = clamp(spec.pace + band, 0.82, 1.06);
 
-  // Chase a point ahead on the racing line.
-  const ahead = pointAt(car.targetU + LOOKAHEAD_METRES / TRACK_LENGTH, spec.line);
+  // Chase a point ahead on the racing line. Off the road, chase the nearest
+  // road point instead — the direct line to a lookahead point cuts the
+  // corner through the infield.
+  const lookU = car.offTrack
+    ? car.nearestU + 40 / TRACK_LENGTH
+    : car.targetU + LOOKAHEAD_METRES / TRACK_LENGTH;
+  const ahead = pointAt(lookU, car.offTrack ? 0 : spec.line);
   const turn = steerToward(car, ahead.x, ahead.y);
 
-  // Corner speed from the spline under the car, scaled by pace and nerve.
-  const idx = Math.floor(car.targetU * SAMPLES.length) % SAMPLES.length;
-  const corner = cornerSpeedAt(idx) * pace * (0.94 + spec.aggression * 0.1);
+  // Corner speed from the road ahead, not just the road under the car, so
+  // the driver brakes before the bend instead of once already in it.
+  const corner = cornerSpeedAhead(car.targetU, 180) * pace * (0.94 + spec.aggression * 0.1);
 
   // Ease toward the corner speed rather than snapping to it.
   const want = Math.min(PLAYER_TOP * pace, corner);

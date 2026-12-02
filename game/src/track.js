@@ -11,11 +11,18 @@ export const SAMPLE_COUNT = 720;
 export const WORLD_WIDTH = 1700;
 export const WORLD_HEIGHT = 1250;
 
+// The start/finish line sits mid bottom-straight, on sample 138 (801, 991):
+// the spline's sharpest corner is the rounded bend at the loop's south-west,
+// so the line cannot live there (cars gridded on a hairpin cut it and lap
+// counting goes wrong).
+export const START_LINE_INDEX = 138;
+
 // Control points of the loop, in world coordinates. The start/finish straight
 // is the bottom edge, run left to right.
 const CONTROL_POINTS = [
-  [240, 980],
+  [400, 1025],
   [520, 1010],
+  [650, 1010],
   [830, 990],
   [1130, 1010],
   [1400, 950],
@@ -26,7 +33,8 @@ const CONTROL_POINTS = [
   [760, 340],
   [560, 470],
   [400, 640],
-  [300, 820],
+  [315, 820],
+  [290, 955],
 ];
 
 /** One Catmull-Rom segment between p1 and p2, eased by p0 and p3. */
@@ -76,6 +84,7 @@ function buildSamples() {
 const built = buildSamples();
 export const SAMPLES = built.samples;
 export const TRACK_LENGTH = built.length;
+export const START_LINE_U = START_LINE_INDEX / SAMPLES.length;
 
 /** A point on the centre line, `u` in [0, 1) around the loop. */
 export function pointAt(u, lateral = 0) {
@@ -150,11 +159,27 @@ export function isOnTrack(x, y, margin = 0) {
   return Math.abs(near.lateral) <= TRACK_WIDTH / 2 + margin;
 }
 
-/** Cornering target speed at a sample: tight bends force a lift. */
+/** Cornering target speed at a sample: tight bends force a lift. Gentle
+ * bends (curvature under 0.002, the spline's own wiggle on a straight) cost
+ * nothing; the hairpin costs nearly everything. */
 export function cornerSpeedAt(index) {
   const c = Math.abs(SAMPLES[index].curvature);
-  // 430 px/s on the straights, down to ~150 px/s in the hairpin.
-  return clamp(430 - c * 260000, 150, 430);
+  return clamp(430 - Math.max(0, c - 0.002) * 15555, 150, 430);
+}
+
+/**
+ * The slowest corner speed anywhere in the next `metres` of road from `u`:
+ * brake for the bend before you reach it, not once you are in it.
+ */
+export function cornerSpeedAhead(u, metres) {
+  const steps = Math.ceil((metres / TRACK_LENGTH) * SAMPLES.length);
+  const start = Math.floor((((u % 1) + 1) % 1) * SAMPLES.length);
+  let slowest = 430;
+  for (let k = 0; k <= steps; k += 1) {
+    const c = cornerSpeedAt((start + k) % SAMPLES.length);
+    if (c < slowest) slowest = c;
+  }
+  return slowest;
 }
 
 // ---- scenery: cacti, rocks, dunes and dry tufts, kept off the asphalt ----
